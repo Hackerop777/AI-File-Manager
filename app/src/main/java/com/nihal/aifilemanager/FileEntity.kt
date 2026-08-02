@@ -11,5 +11,14 @@ data class FileEntity(
     val mimeType: String?,
     val size: Long,
     val lastModified: Long,
-    val content: String = ""
+    val content: String = "",
+    
+    // AI Metadata Cache
+    val summary: String = "",
+    val keywords: String = "", // comma-separated keywords
+    val category: String = "General",
+    val entities: String = "", // comma-separated entities
+
+    // Serialized 768 float vector
+    val embedding: String = "" // comma-separated float string (e.g. "-0.012,0.312,...")
 )

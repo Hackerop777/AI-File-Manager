@@ -173,10 +173,62 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Helper for direct REST-based Google Gemini Embeddings API (Option 2)
+    private suspend fun getEmbeddingVector(text: String, apiKey: String): FloatArray? = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank() || text.isBlank()) return@withContext null
+        try {
+            val url = java.net.URL("https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent?key=$apiKey")
+            val conn = url.openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.setRequestProperty("Content-Type", "application/json; utf-8")
+            conn.setRequestProperty("Accept", "application/json")
+            conn.doOutput = true
+
+            val requestBody = JSONObject().apply {
+                put("content", JSONObject().apply {
+                    put("parts", JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("text", text)
+                        })
+                    })
+                })
+            }
+
+            conn.outputStream.use { os ->
+                val input = requestBody.toString().toByteArray(Charsets.UTF_8)
+                os.write(input, 0, input.size)
+            }
+
+            val responseCode = conn.responseCode
+            if (responseCode == java.net.HttpURLConnection.HTTP_OK) {
+                val responseText = conn.inputStream.bufferedReader().use { it.readText() }
+                val root = JSONObject(responseText)
+                val embeddingObj = root.optJSONObject("embedding")
+                val valuesArray = embeddingObj?.optJSONArray("values")
+                if (valuesArray != null) {
+                    val floatList = FloatArray(valuesArray.length())
+                    for (i in 0 until valuesArray.length()) {
+                        floatList[i] = valuesArray.getDouble(i).toFloat()
+                    }
+                    return@withContext floatList
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        return@withContext null
+    }
+
     fun scanWholePhoneStorage() {
         viewModelScope.launch {
             _isScanning.value = true
+            val apiKeyVal = _apiKey.value
+
             val indexedFiles = withContext(Dispatchers.IO) {
+                // Get existing files in local DB to support Incremental Indexing (Option 4)
+                val existingFiles = dao.getAllFilesSync()
+                val existingMap = existingFiles.associateBy { it.uri }
+
                 val root = Environment.getExternalStorageDirectory()
                 val matchedFiles = mutableListOf<File>()
 
@@ -217,24 +269,111 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
 
                 walk(root)
 
-                matchedFiles.map { file ->
-                    val extractedText = TextExtractor.extractTextFromFile(context, file)
-                    val mimeType = when (file.extension.lowercase()) {
-                        "pdf" -> "application/pdf"
-                        "txt" -> "text/plain"
-                        "jpg", "jpeg" -> "image/jpeg"
-                        "png" -> "image/png"
-                        else -> null
-                    }
-
-                    FileEntity(
-                        uri = file.absolutePath,
-                        displayName = file.name,
-                        mimeType = mimeType,
-                        size = file.length(),
-                        lastModified = file.lastModified(),
-                        content = extractedText
+                // Define Generative Model for AI Metadata Cache (Option 1 & 6)
+                val textModel = if (apiKeyVal.isNotBlank()) {
+                    GenerativeModel(
+                        modelName = "gemini-2.5-flash",
+                        apiKey = apiKeyVal,
+                        generationConfig = generationConfig { responseMimeType = "application/json" }
                     )
+                } else null
+
+                matchedFiles.map { file ->
+                    val path = file.absolutePath
+                    val cached = existingMap[path]
+                    
+                    // Check if file is unmodified since last sync
+                    if (cached != null && cached.lastModified == file.lastModified() && cached.size == file.length()) {
+                        // Return cached entity immediately, skipping API calls!
+                        cached
+                    } else {
+                        // Reprocess modified or new file
+                        val extractedText = TextExtractor.extractTextFromFile(context, file)
+                        val mimeType = when (file.extension.lowercase()) {
+                            "pdf" -> "application/pdf"
+                            "txt" -> "text/plain"
+                            "jpg", "jpeg" -> "image/jpeg"
+                            "png" -> "image/png"
+                            else -> null
+                        }
+
+                        var summaryVal = ""
+                        var keywordsVal = ""
+                        var categoryVal = "General"
+                        var entitiesVal = ""
+                        var embeddingVal = ""
+
+                        if (apiKeyVal.isNotBlank() && extractedText.isNotBlank()) {
+                            try {
+                                // 1. AI Metadata and Categorization generation (Option 1 & 6)
+                                val metaPrompt = """
+                                    Analyze the following document filename and text content. Extract:
+                                    1. A 1-sentence concise summary.
+                                    2. 5-8 relevant search keywords.
+                                    3. A category (choose exactly one: Finance, Education, Identity, Medical, General).
+                                    4. Key entities (names, document numbers, invoice totals, or registration statuses).
+                                    
+                                    File: ${file.name}
+                                    Content: ${extractedText.take(1500)}
+                                    
+                                    You MUST return your response ONLY as a valid JSON object matching this exact schema:
+                                    {
+                                      "summary": "Brief summary text here.",
+                                      "keywords": ["keyword1", "keyword2", "keyword3"],
+                                      "category": "Education",
+                                      "entities": ["entity1", "entity2"]
+                                    }
+                                    Do not wrap in markdown blocks.
+                                """.trimIndent()
+
+                                val metaResponse = textModel?.generateContent(metaPrompt)
+                                val metaJsonStr = metaResponse?.text ?: "{}"
+                                val metaJson = JSONObject(metaJsonStr)
+
+                                summaryVal = metaJson.optString("summary", "")
+                                
+                                val kwArray = metaJson.optJSONArray("keywords")
+                                if (kwArray != null) {
+                                    val kwList = mutableListOf<String>()
+                                    for (i in 0 until kwArray.length()) kwList.add(kwArray.getString(i))
+                                    keywordsVal = kwList.joinToString(",")
+                                }
+                                
+                                categoryVal = metaJson.optString("category", "General")
+
+                                val entArray = metaJson.optJSONArray("entities")
+                                if (entArray != null) {
+                                    val entList = mutableListOf<String>()
+                                    for (i in 0 until entArray.length()) entList.add(entArray.getString(i))
+                                    entitiesVal = entList.joinToString(",")
+                                }
+
+                                // 2. Generate 768-dimension Vector Embedding via direct REST call (Option 2)
+                                val embedText = "File: ${file.name}. Summary: $summaryVal. Keywords: $keywordsVal. Content: ${extractedText.take(1000)}"
+                                val values = getEmbeddingVector(embedText, apiKeyVal)
+                                if (values != null && values.isNotEmpty()) {
+                                    embeddingVal = values.joinToString(",")
+                                }
+
+                            } catch (e: Exception) {
+                                e.printStackTrace()
+                            }
+                        }
+
+                        FileEntity(
+                            uri = file.absolutePath,
+                            displayName = file.name,
+                            mimeType = mimeType,
+                            size = file.length(),
+                            lastModified = file.lastModified(),
+                            content = extractedText,
+                            summary = summaryVal,
+                            keywords = keywordsVal,
+                            category = categoryVal,
+                            entities = entitiesVal,
+                            embedding = embeddingVal
+                        )
+                    }
                 }
             }
 
@@ -259,22 +398,30 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                 val allFiles = dao.getAllFilesSync()
                 if (allFiles.isEmpty()) return@withContext
 
+                // Filter down context to ONLY files categorized under Finance, Identity, or Education (Option 6 & 10)
+                // This trims context tokens by ~95%
+                val relevantCategories = setOf("Finance", "Identity", "Education")
+                val filteredFiles = allFiles.filter { it.category in relevantCategories }
+                if (filteredFiles.isEmpty()) return@withContext
+
                 val filesArray = JSONArray()
-                for (file in allFiles) {
+                for (file in filteredFiles) {
                     val fJson = JSONObject().apply {
                         put("fileName", file.displayName)
-                        put("snippet", file.content.take(1000))
+                        put("category", file.category)
+                        put("summary", file.summary)
+                        put("entities", file.entities)
                     }
                     filesArray.put(fJson)
                 }
 
                 val prompt = """
-                    You are a structured document classifier. Read these files' names and text content snippets. Extract key information into three categories:
+                    You are a structured document classifier. Read these filtered document metadata summaries. Group them into three categories:
                     1. Bills/Invoices (vendor name, total amount due, date of bill)
-                    2. Identity Cards / Certificates / Licenses (e.g. Aadhar card, Learner License, PAN, etc. Extract card title, document/registration number, and holder name)
+                    2. Identity Cards / Certificates / Licenses (e.g. Aadhaar card, Learner License, PAN, etc. Extract card title, document/registration number, and holder name)
                     3. Academic/Education files (e.g. Python practical reports. Extract subject name and specific topic/practical title)
                     
-                    Files Context:
+                    Files Metadata Context:
                     ${filesArray.toString()}
                     
                     You MUST return your output ONLY as a valid JSON object matching this exact schema:
@@ -313,6 +460,25 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                 e.printStackTrace()
             }
         }
+    }
+
+    // local Vector helper functions (Option 2 & 3)
+    private fun parseEmbedding(embStr: String): FloatArray? {
+        if (embStr.isBlank()) return null
+        return try {
+            embStr.split(",").map { it.toFloat() }.toFloatArray()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun computeDotProduct(a: FloatArray, b: FloatArray): Float {
+        var sum = 0f
+        val size = minOf(a.size, b.size)
+        for (i in 0 until size) {
+            sum += a[i] * b[i]
+        }
+        return sum
     }
 
     fun sendMessage(query: String, imageUri: Uri? = null) {
@@ -362,25 +528,69 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
 
                     // Format Multi-turn Chat history (last 5 turns)
                     val historyString = StringBuilder()
-                    val historyLimit = _chatMessages.value.dropLast(1).takeLast(5) // Get history (excluding current userMsg)
+                    val historyLimit = _chatMessages.value.dropLast(1).takeLast(5)
                     for (msg in historyLimit) {
                         val sender = if (msg.isUser) "User" else "AI Assistant"
                         historyString.append("$sender: ${msg.text}\n")
                     }
 
-                    // Format Indexed Room Files Context
+                    // --- Option 3 & 10: Local Vector & Keyword Hybrid Search Ranker ---
+                    val rankedFiles = if (query.isNotBlank() && allFiles.isNotEmpty()) {
+                        try {
+                            // 1. Generate query embedding via direct REST call
+                            val queryVector = getEmbeddingVector(query, currentApiKey)
+
+                            if (queryVector != null && queryVector.isNotEmpty()) {
+                                // 2. Score files based on local Dot Product + Keyword bonuses
+                                val scoredFiles = allFiles.map { file ->
+                                    val docVector = parseEmbedding(file.embedding)
+                                    var score = 0f
+                                    
+                                    if (docVector != null) {
+                                        score += computeDotProduct(queryVector, docVector)
+                                    }
+
+                                    // Apply keyword search bonuses to support hybrid retrieval
+                                    val queryTokens = query.lowercase().split(Regex("\\s+")).filter { it.length > 2 }
+                                    for (token in queryTokens) {
+                                        if (file.displayName.lowercase().contains(token)) score += 0.25f
+                                        if (file.keywords.lowercase().contains(token)) score += 0.15f
+                                        if (file.summary.lowercase().contains(token)) score += 0.10f
+                                        if (file.category.lowercase().contains(token)) score += 0.05f
+                                    }
+
+                                    Pair(file, score)
+                                }
+
+                                // Sort by score descending and take the top 5 relevant files
+                                scoredFiles.sortedByDescending { it.second }.map { it.first }.take(5)
+                            } else {
+                                allFiles.take(5)
+                            }
+                        } catch (e: Exception) {
+                            e.printStackTrace()
+                            // Fallback to top 5 chronological documents on embedding failure
+                            allFiles.take(5)
+                        }
+                    } else {
+                        allFiles.take(5)
+                    }
+
+                    // Format pruned context array (Only top 5 files are sent!)
                     val filesArray = JSONArray()
-                    for (file in allFiles) {
+                    for (file in rankedFiles) {
                         val fileJson = JSONObject().apply {
                             put("id", file.id)
                             put("displayName", file.displayName)
                             put("mimeType", file.mimeType ?: "Unknown")
-                            put("contentSnippet", file.content.take(1200))
+                            put("category", file.category)
+                            put("summary", file.summary)
+                            put("contentSnippet", file.content.take(1500))
                         }
                         filesArray.put(fileJson)
                     }
 
-                    // Instruction prompt injection
+                    // Final prompt routing instruction
                     val systemInstructions = """
                         You are an advanced conversational AI Phone Scanner and document assistant. You answer user queries using the local files indexed on their phone and any attached images.
                         
@@ -389,10 +599,10 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                         
                         Current User Query: "${query.ifBlank { "Analyze attached document" }}"
                         
-                        Indexed Files Context:
+                        Top Matching Files Context (Pruned by Local Search Ranker):
                         ${filesArray.toString()}
                         
-                        Read the files context. Answer the user query conversationally. Handle typos (e.g. 'Learner Lisence' -> 'Learner License' or 'python practical'). 
+                        Read the files context. Answer the user query conversationally. Handle typos.
                         If the user attached an image, prioritize describing and analyzing the attached image alongside the files context.
                         
                         You MUST return your response ONLY as a valid JSON object matching this exact schema:
@@ -434,7 +644,8 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                     if (referencedIds != null) {
                         for (i in 0 until referencedIds.length()) {
                             val id = referencedIds.getLong(i)
-                            val matchingFile = allFiles.find { it.id == id }
+                            // Search references from the ranked/top list
+                            val matchingFile = rankedFiles.find { it.id == id }
                             if (matchingFile != null) {
                                 matchedFilesList.add(matchingFile)
                             }

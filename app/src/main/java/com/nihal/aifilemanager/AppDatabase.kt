@@ -5,7 +5,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 
-@Database(entities = [FileEntity::class, DbChatMessage::class], version = 4, exportSchema = false) // version = 4
+@Database(entities = [FileEntity::class, DbChatMessage::class], version = 5, exportSchema = false) // version = 5
 abstract class AppDatabase : RoomDatabase() {
     abstract fun fileDao(): FileDao
 
