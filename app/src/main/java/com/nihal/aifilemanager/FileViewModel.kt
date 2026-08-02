@@ -652,8 +652,17 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
 
+                    // Extract and append token usage metadata to the AI response bubble
+                    val usage = response.usageMetadata
+                    val tokenInfo = if (usage != null) {
+                        "\n\n*(Token used: ${usage.totalTokenCount})*"
+                    } else {
+                        ""
+                    }
+                    val finalAnswer = answer + tokenInfo
+
                     val assistantMsg = ChatMessage(
-                        text = answer,
+                        text = finalAnswer,
                         isUser = false,
                         referencedFiles = matchedFilesList
                     )
