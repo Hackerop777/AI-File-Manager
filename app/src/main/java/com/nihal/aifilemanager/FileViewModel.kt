@@ -173,52 +173,6 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Helper for direct REST-based Google Gemini Embeddings API (Option 2)
-    private suspend fun getEmbeddingVector(text: String, apiKey: String): FloatArray? = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank() || text.isBlank()) return@withContext null
-        try {
-            val url = java.net.URL("https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent?key=$apiKey")
-            val conn = url.openConnection() as java.net.HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.setRequestProperty("Content-Type", "application/json; utf-8")
-            conn.setRequestProperty("Accept", "application/json")
-            conn.doOutput = true
-
-            val requestBody = JSONObject().apply {
-                put("content", JSONObject().apply {
-                    put("parts", JSONArray().apply {
-                        put(JSONObject().apply {
-                            put("text", text)
-                        })
-                    })
-                })
-            }
-
-            conn.outputStream.use { os ->
-                val input = requestBody.toString().toByteArray(Charsets.UTF_8)
-                os.write(input, 0, input.size)
-            }
-
-            val responseCode = conn.responseCode
-            if (responseCode == java.net.HttpURLConnection.HTTP_OK) {
-                val responseText = conn.inputStream.bufferedReader().use { it.readText() }
-                val root = JSONObject(responseText)
-                val embeddingObj = root.optJSONObject("embedding")
-                val valuesArray = embeddingObj?.optJSONArray("values")
-                if (valuesArray != null) {
-                    val floatList = FloatArray(valuesArray.length())
-                    for (i in 0 until valuesArray.length()) {
-                        floatList[i] = valuesArray.getDouble(i).toFloat()
-                    }
-                    return@withContext floatList
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        return@withContext null
-    }
-
     fun scanWholePhoneStorage() {
         viewModelScope.launch {
             _isScanning.value = true
@@ -301,7 +255,6 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                         var keywordsVal = ""
                         var categoryVal = "General"
                         var entitiesVal = ""
-                        var embeddingVal = ""
 
                         if (apiKeyVal.isNotBlank() && extractedText.isNotBlank()) {
                             try {
@@ -348,13 +301,6 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                                     entitiesVal = entList.joinToString(",")
                                 }
 
-                                // 2. Generate 768-dimension Vector Embedding via direct REST call (Option 2)
-                                val embedText = "File: ${file.name}. Summary: $summaryVal. Keywords: $keywordsVal. Content: ${extractedText.take(1000)}"
-                                val values = getEmbeddingVector(embedText, apiKeyVal)
-                                if (values != null && values.isNotEmpty()) {
-                                    embeddingVal = values.joinToString(",")
-                                }
-
                             } catch (e: Exception) {
                                 e.printStackTrace()
                             }
@@ -371,7 +317,7 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                             keywords = keywordsVal,
                             category = categoryVal,
                             entities = entitiesVal,
-                            embedding = embeddingVal
+                            embedding = "" // 100% Local Search: vector embedding is skipped
                         )
                     }
                 }
@@ -462,25 +408,6 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // local Vector helper functions (Option 2 & 3)
-    private fun parseEmbedding(embStr: String): FloatArray? {
-        if (embStr.isBlank()) return null
-        return try {
-            embStr.split(",").map { it.toFloat() }.toFloatArray()
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    private fun computeDotProduct(a: FloatArray, b: FloatArray): Float {
-        var sum = 0f
-        val size = minOf(a.size, b.size)
-        for (i in 0 until size) {
-            sum += a[i] * b[i]
-        }
-        return sum
-    }
-
     fun sendMessage(query: String, imageUri: Uri? = null) {
         if (query.isBlank() && imageUri == null) return
 
@@ -534,67 +461,33 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                         historyString.append("$sender: ${msg.text}\n")
                     }
 
-                    // --- Option 3 & 10: Local Vector & Keyword Hybrid Search Ranker ---
+                    // --- 100% Local Search Engine Ranker (Zero Tokens, Zero API calls) ---
                     val rankedFiles = if (query.isNotBlank() && allFiles.isNotEmpty()) {
-                        try {
-                            // 1. Generate query embedding via direct REST call
-                            val queryVector = getEmbeddingVector(query, currentApiKey)
-
-                            if (queryVector != null && queryVector.isNotEmpty()) {
-                                // 2. Score files based on local Dot Product + Keyword bonuses
-                                val scoredFiles = allFiles.map { file ->
-                                    val docVector = parseEmbedding(file.embedding)
-                                    var score = 0f
-                                    
-                                    if (docVector != null) {
-                                        score += computeDotProduct(queryVector, docVector)
-                                    }
-
-                                    // Apply keyword search bonuses to support hybrid retrieval
-                                    val queryTokens = query.lowercase().split(Regex("\\s+")).filter { it.length > 2 }
-                                    for (token in queryTokens) {
-                                        if (file.displayName.lowercase().contains(token)) score += 0.25f
-                                        if (file.keywords.lowercase().contains(token)) score += 0.15f
-                                        if (file.summary.lowercase().contains(token)) score += 0.10f
-                                        if (file.category.lowercase().contains(token)) score += 0.05f
-                                    }
-
-                                    Pair(file, score)
-                                }
-
-                                // Sort by score descending and take the top 5 relevant files
-                                scoredFiles.sortedByDescending { it.second }.map { it.first }.take(5)
-                            } else {
-                                // Local keyword scoring fallback (0 API calls)
-                                val scoredFiles = allFiles.map { file ->
-                                    var score = 0f
-                                    val queryTokens = query.lowercase().split(Regex("\\s+")).filter { it.length > 2 }
-                                    for (token in queryTokens) {
-                                        if (file.displayName.lowercase().contains(token)) score += 5f
-                                        if (file.keywords.lowercase().contains(token)) score += 3f
-                                        if (file.summary.lowercase().contains(token)) score += 2f
-                                        if (file.content.lowercase().contains(token)) score += 1f
-                                    }
-                                    Pair(file, score)
-                                }
-                                scoredFiles.filter { it.second > 0f }.sortedByDescending { it.second }.map { it.first }.take(5).ifEmpty { allFiles.take(5) }
+                        val queryTokens = query.lowercase().split(Regex("\\s+")).filter { it.length > 2 }
+                        
+                        val scoredFiles = allFiles.map { file ->
+                            var score = 0f
+                            for (token in queryTokens) {
+                                // Match display name (weight 5.0)
+                                if (file.displayName.lowercase().contains(token)) score += 5.0f
+                                // Match keywords (weight 3.0)
+                                if (file.keywords.lowercase().contains(token)) score += 3.0f
+                                // Match entities (weight 2.0)
+                                if (file.entities.lowercase().contains(token)) score += 2.0f
+                                // Match summaries (weight 1.5)
+                                if (file.summary.lowercase().contains(token)) score += 1.5f
+                                // Match raw content body (weight 1.0)
+                                if (file.content.lowercase().contains(token)) score += 1.0f
                             }
-                        } catch (e: Exception) {
-                            e.printStackTrace()
-                            // Local keyword scoring fallback on error (0 API calls)
-                            val scoredFiles = allFiles.map { file ->
-                                var score = 0f
-                                val queryTokens = query.lowercase().split(Regex("\\s+")).filter { it.length > 2 }
-                                for (token in queryTokens) {
-                                    if (file.displayName.lowercase().contains(token)) score += 5f
-                                    if (file.keywords.lowercase().contains(token)) score += 3f
-                                    if (file.summary.lowercase().contains(token)) score += 2f
-                                    if (file.content.lowercase().contains(token)) score += 1f
-                                }
-                                Pair(file, score)
-                            }
-                            scoredFiles.filter { it.second > 0f }.sortedByDescending { it.second }.map { it.first }.take(5).ifEmpty { allFiles.take(5) }
+                            Pair(file, score)
                         }
+
+                        // Sort by local relevance score and take the top 5
+                        scoredFiles.filter { it.second > 0f }
+                            .sortedByDescending { it.second }
+                            .map { it.first }
+                            .take(5)
+                            .ifEmpty { allFiles.take(5) }
                     } else {
                         allFiles.take(5)
                     }
