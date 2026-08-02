@@ -272,7 +272,7 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                 // Define Generative Model for AI Metadata Cache (Option 1 & 6)
                 val textModel = if (apiKeyVal.isNotBlank()) {
                     GenerativeModel(
-                        modelName = "gemini-2.5-flash",
+                        modelName = "gemini-3.5-flash-lite",
                         apiKey = apiKeyVal,
                         generationConfig = generationConfig { responseMimeType = "application/json" }
                     )
@@ -444,7 +444,7 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val generativeModel = GenerativeModel(
-                    modelName = "gemini-2.5-flash",
+                    modelName = "gemini-3.5-flash-lite",
                     apiKey = apiKeyVal,
                     generationConfig = config
                 )
@@ -619,7 +619,7 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     val generativeModel = GenerativeModel(
-                        modelName = "gemini-2.5-flash",
+                        modelName = "gemini-3.5-flash-lite",
                         apiKey = currentApiKey,
                         generationConfig = config
                     )
