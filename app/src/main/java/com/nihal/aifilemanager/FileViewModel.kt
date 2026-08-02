@@ -547,23 +547,26 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                                     var score = 0f
                                     
                                     if (docVector != null) {
-                                        score += computeDotProduct(queryVector, docVector)
+                                        score += computeDotProduct(queryVector, docVector) * 2f
                                     }
 
                                     // Apply keyword search bonuses to support hybrid retrieval
                                     val queryTokens = query.lowercase().split(Regex("\\s+")).filter { it.length > 2 }
                                     for (token in queryTokens) {
-                                        if (file.displayName.lowercase().contains(token)) score += 0.25f
-                                        if (file.keywords.lowercase().contains(token)) score += 0.15f
-                                        if (file.summary.lowercase().contains(token)) score += 0.10f
-                                        if (file.category.lowercase().contains(token)) score += 0.05f
+                                        if (file.displayName.lowercase().contains(token)) score += 5f
+                                        if (file.keywords.lowercase().contains(token)) score += 3f
+                                        if (file.summary.lowercase().contains(token)) score += 2f
+                                        if (file.content.lowercase().contains(token)) score += 1f
                                     }
 
                                     Pair(file, score)
                                 }
 
-                                // Sort by score descending and take the top 5 relevant files
-                                scoredFiles.sortedByDescending { it.second }.map { it.first }.take(5)
+                                // Keep ALL relevant files matching the query instead of a hard take(5) cap
+                                val matching = scoredFiles.filter { it.second > 0.2f }
+                                    .sortedByDescending { it.second }
+                                    .map { it.first }
+                                matching.ifEmpty { allFiles.take(5) }
                             } else {
                                 // Local keyword scoring fallback (0 API calls)
                                 val scoredFiles = allFiles.map { file ->
@@ -577,7 +580,10 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                                     }
                                     Pair(file, score)
                                 }
-                                scoredFiles.filter { it.second > 0f }.sortedByDescending { it.second }.map { it.first }.take(5).ifEmpty { allFiles.take(5) }
+                                scoredFiles.filter { it.second > 0f }
+                                    .sortedByDescending { it.second }
+                                    .map { it.first }
+                                    .ifEmpty { allFiles.take(5) }
                             }
                         } catch (e: Exception) {
                             e.printStackTrace()
@@ -593,13 +599,16 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                                 Pair(file, score)
                             }
-                            scoredFiles.filter { it.second > 0f }.sortedByDescending { it.second }.map { it.first }.take(5).ifEmpty { allFiles.take(5) }
+                            scoredFiles.filter { it.second > 0f }
+                                .sortedByDescending { it.second }
+                                .map { it.first }
+                                .ifEmpty { allFiles.take(5) }
                         }
                     } else {
                         allFiles.take(5)
                     }
 
-                    // Format pruned context array (Only top 5 files are sent!)
+                    // Format pruned context array (Sends all matching files)
                     val filesArray = JSONArray()
                     for (file in rankedFiles) {
                         val fileJson = JSONObject().apply {
@@ -626,6 +635,7 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                         ${filesArray.toString()}
                         
                         Read the files context. Answer the user query conversationally. Handle typos.
+                        You MUST select and reference ALL files in the context that match the user's request. Do not limit yourself to 5 referenced files—if 10 files are relevant, return all 10 in the response and referenced_file_ids list!
                         If the user attached an image, prioritize describing and analyzing the attached image alongside the files context.
                         
                         You MUST return your response ONLY as a valid JSON object matching this exact schema:
