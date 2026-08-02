@@ -565,12 +565,35 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                                 // Sort by score descending and take the top 5 relevant files
                                 scoredFiles.sortedByDescending { it.second }.map { it.first }.take(5)
                             } else {
-                                allFiles.take(5)
+                                // Local keyword scoring fallback (0 API calls)
+                                val scoredFiles = allFiles.map { file ->
+                                    var score = 0f
+                                    val queryTokens = query.lowercase().split(Regex("\\s+")).filter { it.length > 2 }
+                                    for (token in queryTokens) {
+                                        if (file.displayName.lowercase().contains(token)) score += 5f
+                                        if (file.keywords.lowercase().contains(token)) score += 3f
+                                        if (file.summary.lowercase().contains(token)) score += 2f
+                                        if (file.content.lowercase().contains(token)) score += 1f
+                                    }
+                                    Pair(file, score)
+                                }
+                                scoredFiles.filter { it.second > 0f }.sortedByDescending { it.second }.map { it.first }.take(5).ifEmpty { allFiles.take(5) }
                             }
                         } catch (e: Exception) {
                             e.printStackTrace()
-                            // Fallback to top 5 chronological documents on embedding failure
-                            allFiles.take(5)
+                            // Local keyword scoring fallback on error (0 API calls)
+                            val scoredFiles = allFiles.map { file ->
+                                var score = 0f
+                                val queryTokens = query.lowercase().split(Regex("\\s+")).filter { it.length > 2 }
+                                for (token in queryTokens) {
+                                    if (file.displayName.lowercase().contains(token)) score += 5f
+                                    if (file.keywords.lowercase().contains(token)) score += 3f
+                                    if (file.summary.lowercase().contains(token)) score += 2f
+                                    if (file.content.lowercase().contains(token)) score += 1f
+                                }
+                                Pair(file, score)
+                            }
+                            scoredFiles.filter { it.second > 0f }.sortedByDescending { it.second }.map { it.first }.take(5).ifEmpty { allFiles.take(5) }
                         }
                     } else {
                         allFiles.take(5)
@@ -644,8 +667,8 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                     if (referencedIds != null) {
                         for (i in 0 until referencedIds.length()) {
                             val id = referencedIds.getLong(i)
-                            // Search references from the ranked/top list
-                            val matchingFile = rankedFiles.find { it.id == id }
+                            // FIXED: Search references from the full SQLite database list (allFiles) instead of rankedFiles
+                            val matchingFile = allFiles.find { it.id == id }
                             if (matchingFile != null) {
                                 matchedFilesList.add(matchingFile)
                             }
