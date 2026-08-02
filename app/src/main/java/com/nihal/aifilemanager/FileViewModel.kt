@@ -482,17 +482,16 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                             Pair(file, score)
                         }
 
-                        // Sort by local relevance score and take the top 5
+                        // Keep ALL relevant files matching the query instead of a hard take(5) cap
                         scoredFiles.filter { it.second > 0f }
                             .sortedByDescending { it.second }
                             .map { it.first }
-                            .take(5)
                             .ifEmpty { allFiles.take(5) }
                     } else {
                         allFiles.take(5)
                     }
 
-                    // Format pruned context array (Only top 5 files are sent!)
+                    // Format pruned context array (Sends all matching files)
                     val filesArray = JSONArray()
                     for (file in rankedFiles) {
                         val fileJson = JSONObject().apply {
@@ -519,6 +518,7 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                         ${filesArray.toString()}
                         
                         Read the files context. Answer the user query conversationally. Handle typos.
+                        You MUST select and reference ALL files in the context that match the user's request. Do not limit yourself to 5 referenced files—if 10 files are relevant, return all 10 in the response and referenced_file_ids list!
                         If the user attached an image, prioritize describing and analyzing the attached image alongside the files context.
                         
                         You MUST return your response ONLY as a valid JSON object matching this exact schema:

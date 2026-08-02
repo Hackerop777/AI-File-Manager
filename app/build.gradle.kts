@@ -9,11 +9,11 @@ android {
     namespace = "com.nihal.aifilemanager"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.nihal.aifilemanager.beta"
+        applicationId = "com.nihal.aifilemanager.beta.unstable"
         minSdk = 33
         targetSdk = 36
         versionCode = 1
-        versionName = "1.1.0"
+        versionName = "1.2.0"
     }
 
     buildTypes {
