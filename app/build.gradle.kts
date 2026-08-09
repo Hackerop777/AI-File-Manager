@@ -9,7 +9,7 @@ android {
     namespace = "com.nihal.aifilemanager"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.nihal.aifilemanager"
+        applicationId = "com.nihal.aifilemanager.local"
         minSdk = 33
         targetSdk = 36
         versionCode = 1
@@ -102,4 +102,10 @@ dependencies {
 
   // Google AI SDK (Online Gemini API)
   implementation("com.google.ai.client.generativeai:generativeai:0.9.0")
+
+  // ONNX Runtime for Local Embeddings (all-MiniLM-L6-v2)
+  implementation("com.microsoft.onnxruntime:onnxruntime-android:1.18.0")
+
+  // llama.cpp JNI Wrapper for Local Generative Model (LFM2.5-2.6B GGUF)
+  implementation("io.github.ljcamargo:llamacpp-kotlin:0.4.0")
 }
