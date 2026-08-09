@@ -1,8 +1,8 @@
 # 🤖 Gemini Conversational AI Phone Scanner & RAG Assistant
 
-[![Download APK](https://img.shields.io/badge/Download-APK%20v1.0.0-green?style=for-the-badge&logo=android)](https://github.com/Hackerop777/AI-File-Manager/releases/latest)
+[![Download APK](https://img.shields.io/badge/Download-APK%20v1.0.1-green?style=for-the-badge&logo=android)](https://github.com/Hackerop777/AI-File-Manager/releases/latest)
 
-An advanced, AI-powered document scanner and conversational search companion for Android. This application indexes your device storage (PDFs, TXT files, and OCR text extracted from screenshots) into a secure local SQLite database, allowing you to search, query, and analyze your documents conversationally using **Google Gemini 2.5 Flash**.
+An advanced, AI-powered document scanner and conversational search companion for Android. This application indexes your device storage (PDFs, TXT files, and OCR text extracted from screenshots) into a secure local SQLite database, allowing you to search, query, and analyze your documents conversationally using **Google Gemini 3.5 Flash Lite**.
 
 ---
 
@@ -34,7 +34,7 @@ Your personal documents and private files deserve maximum protection. The app im
 
 *   **UI Framework**: Jetpack Compose (Material Design 3)
 *   **Database**: Room Database (SQLite)
-*   **AI Engine**: Google Generative AI Android SDK (`gemini-2.5-flash`)
+*   **AI Engine**: Google Generative AI Android SDK (`gemini-3.5-flash-lite`)
 *   **PDF Parsing**: PDFBox for Android
 *   **OCR Engine**: Google ML Kit Text Recognition API (for screenshots/scanned JPEG/PNGs)
 *   **Language**: Kotlin (Gradle build system)
