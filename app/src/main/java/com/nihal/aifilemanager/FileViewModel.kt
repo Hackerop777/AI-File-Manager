@@ -2,6 +2,8 @@ package com.nihal.aifilemanager
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.widget.Toast
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -14,6 +16,7 @@ import com.google.ai.client.generativeai.GenerativeModel
 import com.google.ai.client.generativeai.type.content
 import com.google.ai.client.generativeai.type.generationConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +25,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -55,8 +59,108 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
     private val _dashboardInsights = MutableStateFlow<DashboardInsights?>(loadSavedInsights())
     val dashboardInsights: StateFlow<DashboardInsights?> = _dashboardInsights.asStateFlow()
 
+    // Local AI Configuration properties (Version 1.4.0 Local)
+    private val _isLocalModeEnabled = MutableStateFlow(sharedPrefs.getBoolean("local_mode_enabled", false))
+    val isLocalModeEnabled: StateFlow<Boolean> = _isLocalModeEnabled.asStateFlow()
+
+    private val _isEmbeddingModelLoaded = MutableStateFlow(false)
+    val isEmbeddingModelLoaded: StateFlow<Boolean> = _isEmbeddingModelLoaded.asStateFlow()
+
+    private val _isLlamaModelLoaded = MutableStateFlow(false)
+    val isLlamaModelLoaded: StateFlow<Boolean> = _isLlamaModelLoaded.asStateFlow()
+
+    private val _cpuThreadCount = MutableStateFlow(sharedPrefs.getInt("cpu_thread_count", 4))
+    val cpuThreadCount: StateFlow<Int> = _cpuThreadCount.asStateFlow()
+
+    private val localEmbeddingService = LocalEmbeddingService(application)
+    private val llamaInferenceService = LlamaInferenceService(application)
+
     init {
         loadChatHistory()
+        initializeLocalAI()
+    }
+
+    private fun initializeLocalAI() {
+        viewModelScope.launch(Dispatchers.IO) {
+            // Wait 500ms to let the app UI finish launching and drawing smoothly
+            delay(500)
+            
+            val onnxPath = sharedPrefs.getString("onnx_model_path", "") ?: ""
+            if (onnxPath.isNotEmpty() && File(onnxPath).exists()) {
+                val ok = localEmbeddingService.initialize(onnxPath)
+                withContext(Dispatchers.Main) {
+                    _isEmbeddingModelLoaded.value = ok
+                }
+            }
+            
+            val llamaUriStr = sharedPrefs.getString("llama_model_uri", "") ?: ""
+            if (llamaUriStr.isNotEmpty()) {
+                try {
+                    val uri = Uri.parse(llamaUriStr)
+                    withContext(Dispatchers.Main) {
+                        llamaInferenceService.loadModel(uri) { ok ->
+                            _isLlamaModelLoaded.value = ok
+                        }
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+        }
+    }
+
+    fun toggleLocalMode(enabled: Boolean) {
+        sharedPrefs.edit().putBoolean("local_mode_enabled", enabled).apply()
+        _isLocalModeEnabled.value = enabled
+    }
+
+    fun updateCpuThreads(count: Int) {
+        sharedPrefs.edit().putInt("cpu_thread_count", count).apply()
+        _cpuThreadCount.value = count
+    }
+
+    fun importEmbeddingModel(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val destinationFile = File(context.filesDir, "all-MiniLM-L6-v2.onnx")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    destinationFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                val path = destinationFile.absolutePath
+                sharedPrefs.edit().putString("onnx_model_path", path).apply()
+                
+                withContext(Dispatchers.Main) {
+                    val ok = localEmbeddingService.initialize(path)
+                    _isEmbeddingModelLoaded.value = ok
+                    Toast.makeText(context, if (ok) "Embedding model loaded!" else "Failed loading ONNX model", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Error importing: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    fun importLlamaModel(uri: Uri) {
+        try {
+            val takeFlags: Int = Intent.FLAG_GRANT_READ_URI_PERMISSION
+            context.contentResolver.takePersistableUriPermission(uri, takeFlags)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        
+        sharedPrefs.edit().putString("llama_model_uri", uri.toString()).apply()
+        llamaInferenceService.loadModel(uri) { ok ->
+            viewModelScope.launch(Dispatchers.Main) {
+                _isLlamaModelLoaded.value = ok
+                val msg = if (ok) "LFM2.5 GGUF model loaded successfully!" else "Failed loading GGUF model"
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     fun saveApiKey(newKey: String) {
@@ -260,7 +364,10 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         } else {
                             val ext = file.extension.lowercase()
-                            if (ext == "pdf" || ext == "txt" || ext == "jpg" || ext == "png" || ext == "jpeg") {
+                            val allowedExtensions = setOf(
+                                "pdf", "txt", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "jpg", "png", "jpeg"
+                            )
+                            if (allowedExtensions.contains(ext)) {
                                 matchedFiles.add(file)
                             }
                         }
@@ -292,6 +399,9 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                         val mimeType = when (file.extension.lowercase()) {
                             "pdf" -> "application/pdf"
                             "txt" -> "text/plain"
+                            "doc", "docx" -> "application/msword"
+                            "ppt", "pptx" -> "application/vnd.ms-powerpoint"
+                            "xls", "xlsx" -> "application/vnd.ms-excel"
                             "jpg", "jpeg" -> "image/jpeg"
                             "png" -> "image/png"
                             else -> null
@@ -303,7 +413,26 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                         var entitiesVal = ""
                         var embeddingVal = ""
 
-                        if (apiKeyVal.isNotBlank() && extractedText.isNotBlank()) {
+                        if (_isLocalModeEnabled.value) {
+                            summaryVal = "Local indexed document: ${file.name}"
+                            val ext = file.extension.lowercase()
+                            categoryVal = when {
+                                file.name.contains("practical", ignoreCase = true) || file.name.contains("study", ignoreCase = true) -> "Education"
+                                file.name.contains("invoice", ignoreCase = true) || file.name.contains("bill", ignoreCase = true) -> "Finance"
+                                file.name.contains("id", ignoreCase = true) || file.name.contains("aadhaar", ignoreCase = true) || file.name.contains("license", ignoreCase = true) -> "Identity"
+                                file.name.contains("medical", ignoreCase = true) || file.name.contains("report", ignoreCase = true) -> "Medical"
+                                else -> "General"
+                            }
+                            keywordsVal = file.name.split(Regex("[._\\-\\s]+")).filter { it.length > 2 }.joinToString(",")
+
+                            if (extractedText.isNotBlank()) {
+                                val embedText = "File: ${file.name}. Content: ${extractedText.take(500)}"
+                                val localValues = localEmbeddingService.getEmbedding(embedText)
+                                if (localValues != null && localValues.isNotEmpty()) {
+                                    embeddingVal = localValues.joinToString(",")
+                                }
+                            }
+                        } else if (apiKeyVal.isNotBlank() && extractedText.isNotBlank()) {
                             try {
                                 // 1. AI Metadata and Categorization generation (Option 1 & 6)
                                 val metaPrompt = """
@@ -366,7 +495,7 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                             mimeType = mimeType,
                             size = file.length(),
                             lastModified = file.lastModified(),
-                            content = extractedText,
+                            content = extractedText.take(100000),
                             summary = summaryVal,
                             keywords = keywordsVal,
                             category = categoryVal,
@@ -494,7 +623,7 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
         saveMessageToDb(userMsg)
 
         val currentApiKey = _apiKey.value
-        if (currentApiKey.isBlank()) {
+        if (!_isLocalModeEnabled.value && currentApiKey.isBlank()) {
             val systemMsg = ChatMessage(
                 text = "⚠️ Gemini API Key not set! Configure your API key in settings to activate conversational search.",
                 isUser = false
@@ -537,8 +666,12 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                     // --- Option 3 & 10: Local Vector & Keyword Hybrid Search Ranker ---
                     val rankedFiles = if (query.isNotBlank() && allFiles.isNotEmpty()) {
                         try {
-                            // 1. Generate query embedding via direct REST call
-                            val queryVector = getEmbeddingVector(query, currentApiKey)
+                            // 1. Generate query embedding via local or REST call
+                            val queryVector = if (_isLocalModeEnabled.value) {
+                                localEmbeddingService.getEmbedding(query)
+                            } else {
+                                getEmbeddingVector(query, currentApiKey)
+                            }
 
                             if (queryVector != null && queryVector.isNotEmpty()) {
                                 // 2. Score files based on local Dot Product + Keyword bonuses
@@ -547,11 +680,13 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                                     var score = 0f
                                     
                                     if (docVector != null) {
-                                        score += computeDotProduct(queryVector, docVector) * 2f
+                                        score += computeDotProduct(queryVector, docVector)
                                     }
 
-                                    // Apply keyword search bonuses to support hybrid retrieval
-                                    val queryTokens = query.lowercase().split(Regex("\\s+")).filter { it.length > 2 }
+                                    // Apply keyword search bonuses to support hybrid retrieval (ignoring common extensions & search verbs)
+                                    val ignoredTokens = setOf("pdf", "doc", "docx", "txt", "png", "jpg", "jpeg", "ppt", "pptx", "xls", "xlsx", "find", "show", "list", "file", "files")
+                                    val queryTokens = query.lowercase().split(Regex("[\\s_\\-\\.]+"))
+                                        .filter { it.length > 2 && !ignoredTokens.contains(it) }
                                     for (token in queryTokens) {
                                         if (file.displayName.lowercase().contains(token)) score += 5f
                                         if (file.keywords.lowercase().contains(token)) score += 3f
@@ -562,16 +697,23 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                                     Pair(file, score)
                                 }
 
-                                // Keep ALL relevant files matching the query instead of a hard take(5) cap
-                                val matching = scoredFiles.filter { it.second > 0.2f }
-                                    .sortedByDescending { it.second }
-                                    .map { it.first }
-                                matching.ifEmpty { allFiles.take(5) }
+                                val sortedScored = scoredFiles.sortedByDescending { it.second }
+                                Log.d("AISearch", "Search Query: '$query'")
+                                Log.d("AISearch", "Total files: ${allFiles.size}")
+                                Log.d("AISearch", "Top 10 scored files:")
+                                sortedScored.take(10).forEach { (file, score) ->
+                                    Log.d("AISearch", "  File: '${file.displayName}' - Score: $score")
+                                }
+                                
+                                val matching = sortedScored.filter { it.second > 0.55f }.map { it.first }
+                                if (_isLocalModeEnabled.value) matching.take(8) else matching.ifEmpty { allFiles.take(5) }
                             } else {
                                 // Local keyword scoring fallback (0 API calls)
                                 val scoredFiles = allFiles.map { file ->
                                     var score = 0f
-                                    val queryTokens = query.lowercase().split(Regex("\\s+")).filter { it.length > 2 }
+                                    val ignoredTokens = setOf("pdf", "doc", "docx", "txt", "png", "jpg", "jpeg", "ppt", "pptx", "xls", "xlsx", "find", "show", "list", "file", "files")
+                                    val queryTokens = query.lowercase().split(Regex("[\\s_\\-\\.]+"))
+                                        .filter { it.length > 2 && !ignoredTokens.contains(it) }
                                     for (token in queryTokens) {
                                         if (file.displayName.lowercase().contains(token)) score += 5f
                                         if (file.keywords.lowercase().contains(token)) score += 3f
@@ -580,17 +722,19 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                                     }
                                     Pair(file, score)
                                 }
-                                scoredFiles.filter { it.second > 0f }
+                                val results = scoredFiles.filter { it.second > 0f }
                                     .sortedByDescending { it.second }
                                     .map { it.first }
-                                    .ifEmpty { allFiles.take(5) }
+                                if (_isLocalModeEnabled.value) results.take(8) else results.ifEmpty { allFiles.take(5) }
                             }
                         } catch (e: Exception) {
                             e.printStackTrace()
                             // Local keyword scoring fallback on error (0 API calls)
                             val scoredFiles = allFiles.map { file ->
                                 var score = 0f
-                                val queryTokens = query.lowercase().split(Regex("\\s+")).filter { it.length > 2 }
+                                val ignoredTokens = setOf("pdf", "doc", "docx", "txt", "png", "jpg", "jpeg", "ppt", "pptx", "xls", "xlsx", "find", "show", "list", "file", "files")
+                                val queryTokens = query.lowercase().split(Regex("[\\s_\\-\\.]+"))
+                                    .filter { it.length > 2 && !ignoredTokens.contains(it) }
                                 for (token in queryTokens) {
                                     if (file.displayName.lowercase().contains(token)) score += 5f
                                     if (file.keywords.lowercase().contains(token)) score += 3f
@@ -599,17 +743,18 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                                 Pair(file, score)
                             }
-                            scoredFiles.filter { it.second > 0f }
+                            val results = scoredFiles.filter { it.second > 0f }
                                 .sortedByDescending { it.second }
                                 .map { it.first }
-                                .ifEmpty { allFiles.take(5) }
+                            if (_isLocalModeEnabled.value) results.take(8) else results.ifEmpty { allFiles.take(5) }
                         }
                     } else {
                         allFiles.take(5)
                     }
 
-                    // Format pruned context array (Sends all matching files)
+                    // Format pruned context array (Sends all matching files with dynamic budgeting)
                     val filesArray = JSONArray()
+                    val perFileBudget = if (rankedFiles.size <= 1) 12000 else 12000 / rankedFiles.size
                     for (file in rankedFiles) {
                         val fileJson = JSONObject().apply {
                             put("id", file.id)
@@ -617,91 +762,217 @@ class FileViewModel(application: Application) : AndroidViewModel(application) {
                             put("mimeType", file.mimeType ?: "Unknown")
                             put("category", file.category)
                             put("summary", file.summary)
-                            put("contentSnippet", file.content.take(1500))
+                            put("contentSnippet", file.content.take(perFileBudget))
                         }
                         filesArray.put(fileJson)
                     }
 
-                    // Final prompt routing instruction
-                    val systemInstructions = """
-                        You are an advanced conversational AI Phone Scanner and document assistant. You answer user queries using the local files indexed on their phone and any attached images.
-                        
-                        Conversation History:
-                        ${historyString.toString()}
-                        
-                        Current User Query: "${query.ifBlank { "Analyze attached document" }}"
-                        
-                        Top Matching Files Context (Pruned by Local Search Ranker):
-                        ${filesArray.toString()}
-                        
-                        Read the files context. Answer the user query conversationally. Handle typos.
-                        You MUST select and reference ALL files in the context that match the user's request. Do not limit yourself to 5 referenced files—if 10 files are relevant, return all 10 in the response and referenced_file_ids list!
-                        If the user attached an image, prioritize describing and analyzing the attached image alongside the files context.
-                        
-                        You MUST return your response ONLY as a valid JSON object matching this exact schema:
-                        {
-                          "answer": "Write your detailed markdown formatted response here.",
-                          "referenced_file_ids": [1, 3]
+                    if (_isLocalModeEnabled.value) {
+                        if (rankedFiles.isEmpty()) {
+                            withContext(Dispatchers.Main) {
+                                val resultMsg = ChatMessage(
+                                    text = "🔍 **Instant Local Search:**\n\nI couldn't find any documents matching your query on your storage.\n\n💡 *Tip: Make sure to tap the Sync Storage (🔄) button in the top-right to index your files first!*",
+                                    isUser = false
+                                )
+                                _chatMessages.value = _chatMessages.value + resultMsg
+                                saveMessageToDb(resultMsg)
+                                _isChatLoading.value = false
+                            }
+                            return@withContext
                         }
-                        
-                        If no files are relevant or found, explain that in the 'answer' field and return an empty array for 'referenced_file_ids'. Do not wrap the JSON output in code blocks.
-                    """.trimIndent()
 
-                    val config = generationConfig {
-                        responseMimeType = "application/json"
-                    }
-
-                    val generativeModel = GenerativeModel(
-                        modelName = "gemini-3.5-flash-lite",
-                        apiKey = currentApiKey,
-                        generationConfig = config
-                    )
-
-                    // Execute multimodal content call if bitmap exists, otherwise text-only
-                    val response = if (bitmap != null) {
-                        val inputContent = content {
-                            image(bitmap)
-                            text(systemInstructions)
+                        val isConversational = query.lowercase().let { q ->
+                            q.contains("summarize") || q.contains("explain") || q.contains("what is") || 
+                            q.contains("why") || q.contains("how to") || q.contains("read") || 
+                            q.contains("write") || q.contains("detail") || q.contains("analyze") ||
+                            q.contains("meaning") || q.contains("find out") || q.endsWith("?")
                         }
-                        generativeModel.generateContent(inputContent)
+
+                        if (!isConversational) {
+                            // Phase 1 & 2: Instant Search Result rendering (latency: 10-30ms)
+                            val resultText = if (rankedFiles.isEmpty()) {
+                                "🔍 **Instant Local Search:**\n\nNo files on external storage matched your query."
+                            } else {
+                                "🔍 **Instant Local Search:**\n\nI found the following matching files:\n" +
+                                rankedFiles.joinToString("\n") { "• **${it.displayName}** (${String.format("%.1f KB", it.size / 1024f)})" }
+                            }
+                            
+                            withContext(Dispatchers.Main) {
+                                val resultMsg = ChatMessage(
+                                    text = resultText,
+                                    isUser = false,
+                                    referencedFiles = rankedFiles
+                                )
+                                _chatMessages.value = _chatMessages.value + resultMsg
+                                saveMessageToDb(resultMsg)
+                                _isChatLoading.value = false
+                            }
+                            return@withContext
+                        }
+
+                        // Conversational / Analytical query needs LLM background verification (Phase 3)
+                        if (!llamaInferenceService.isModelLoaded) {
+                            withContext(Dispatchers.Main) {
+                                val errorMsg = ChatMessage(
+                                    text = "❌ Local LLM is not loaded. Please import the GGUF model file in the Local AI Setup menu.",
+                                    isUser = false
+                                )
+                                _chatMessages.value = _chatMessages.value + errorMsg
+                                _isChatLoading.value = false
+                            }
+                            return@withContext
+                        }
+
+                        // Display instant results first so the user gets context immediately with ZERO lag
+                        withContext(Dispatchers.Main) {
+                            val instantResultText = "🔍 **Instant Local Search:**\n\nI found ${rankedFiles.size} matching files. Reading their contents in background to answer your question...\n" +
+                                rankedFiles.joinToString("\n") { "• **${it.displayName}**" }
+                            val instantMsg = ChatMessage(
+                                text = instantResultText,
+                                isUser = false,
+                                referencedFiles = rankedFiles
+                            )
+                            _chatMessages.value = _chatMessages.value + instantMsg
+                        }
+
+                        val localPrompt = """
+                            Instruction: Answer the user's question using the referenced local files context. At the end of your response, specify which files you used in the format: "Referenced files: [ID_1, ID_2]"
+                            
+                            Context:
+                            ${filesArray.toString()}
+                            
+                            Question: ${query.ifBlank { "Analyze context documents" }}
+                        """.trimIndent()
+
+                        val tempMsg = ChatMessage(
+                            text = "Local AI is thinking...",
+                            isUser = false
+                        )
+                        withContext(Dispatchers.Main) {
+                            _chatMessages.value = _chatMessages.value + tempMsg
+                        }
+
+                        val answerBuilder = StringBuilder()
+                        llamaInferenceService.predict(
+                            prompt = localPrompt,
+                            onTokenGenerated = { token ->
+                                answerBuilder.append(token)
+                                viewModelScope.launch(Dispatchers.Main) {
+                                    _chatMessages.value = _chatMessages.value.dropLast(1) + ChatMessage(
+                                        text = answerBuilder.toString(),
+                                        isUser = false
+                                    )
+                                }
+                            },
+                            onComplete = {
+                                viewModelScope.launch(Dispatchers.Main) {
+                                    _isChatLoading.value = false
+                                    val finalOutput = answerBuilder.toString()
+                                    
+                                    val matchedIds = mutableListOf<FileEntity>()
+                                    val match = Regex("Referenced files:\\s*\\[([\\d,\\s]*)\\]", RegexOption.IGNORE_CASE).find(finalOutput)
+                                    if (match != null) {
+                                        val idsString = match.groupValues[1]
+                                        val ids = idsString.split(",").mapNotNull { it.trim().toLongOrNull() }
+                                        for (id in ids) {
+                                            val matchingFile = allFiles.find { it.id == id }
+                                            if (matchingFile != null) {
+                                                matchedIds.add(matchingFile)
+                                            }
+                                        }
+                                    }
+                                    
+                                    val cleanAnswer = finalOutput.replace(Regex("Referenced files:\\s*\\[[\\d,\\s]*\\]", RegexOption.IGNORE_CASE), "").trim()
+                                    val assistantMsg = ChatMessage(
+                                        text = cleanAnswer + "\n\n*(Local Inference - LFM2.5)*",
+                                        isUser = false,
+                                        referencedFiles = matchedIds
+                                    )
+                                    _chatMessages.value = _chatMessages.value.dropLast(1) + assistantMsg
+                                    saveMessageToDb(assistantMsg)
+                                }
+                            }
+                        )
                     } else {
-                        generativeModel.generateContent(systemInstructions)
-                    }
+                        // Final prompt routing instruction
+                        val systemInstructions = """
+                            You are an advanced conversational AI Phone Scanner and document assistant. You answer user queries using the local files indexed on their phone and any attached images.
+                            
+                            Conversation History:
+                            ${historyString.toString()}
+                            
+                            Current User Query: "${query.ifBlank { "Analyze attached document" }}"
+                            
+                            Top Matching Files Context (Pruned by Local Search Ranker):
+                            ${filesArray.toString()}
+                            
+                            Read the files context. Answer the user query conversationally. Handle typos.
+                            You MUST select and reference ALL files in the context that match the user's request. Do not limit yourself to 5 referenced files—if 10 files are relevant, return all 10 in the response and referenced_file_ids list!
+                            If the user attached an image, prioritize describing and analyzing the attached image alongside the files context.
+                            
+                            You MUST return your response ONLY as a valid JSON object matching this exact schema:
+                            {
+                              "answer": "Write your detailed markdown formatted response here.",
+                              "referenced_file_ids": [1, 3]
+                            }
+                            
+                            If no files are relevant or found, explain that in the 'answer' field and return an empty array for 'referenced_file_ids'. Do not wrap the JSON output in code blocks.
+                        """.trimIndent()
 
-                    val responseText = response.text ?: "{}"
-                    val jsonResponse = JSONObject(responseText)
-                    val answer = jsonResponse.optString("answer", "I couldn't process an answer.")
-                    val referencedIds = jsonResponse.optJSONArray("referenced_file_ids")
-                    val matchedFilesList = mutableListOf<FileEntity>()
+                        val config = generationConfig {
+                            responseMimeType = "application/json"
+                        }
 
-                    if (referencedIds != null) {
-                        for (i in 0 until referencedIds.length()) {
-                            val id = referencedIds.getLong(i)
-                            // FIXED: Search references from the full SQLite database list (allFiles) instead of rankedFiles
-                            val matchingFile = allFiles.find { it.id == id }
-                            if (matchingFile != null) {
-                                matchedFilesList.add(matchingFile)
+                        val generativeModel = GenerativeModel(
+                            modelName = "gemini-3.5-flash-lite",
+                            apiKey = currentApiKey,
+                            generationConfig = config
+                        )
+
+                        // Execute multimodal content call if bitmap exists, otherwise text-only
+                        val response = if (bitmap != null) {
+                            val inputContent = content {
+                                image(bitmap)
+                                text(systemInstructions)
+                            }
+                            generativeModel.generateContent(inputContent)
+                        } else {
+                            generativeModel.generateContent(systemInstructions)
+                        }
+
+                        val responseText = response.text ?: "{}"
+                        val jsonResponse = JSONObject(responseText)
+                        val answer = jsonResponse.optString("answer", "I couldn't process an answer.")
+                        val referencedIds = jsonResponse.optJSONArray("referenced_file_ids")
+                        val matchedFilesList = mutableListOf<FileEntity>()
+
+                        if (referencedIds != null) {
+                            for (i in 0 until referencedIds.length()) {
+                                val id = referencedIds.getLong(i)
+                                val matchingFile = allFiles.find { it.id == id }
+                                if (matchingFile != null) {
+                                    matchedFilesList.add(matchingFile)
+                                }
                             }
                         }
+
+                        val usage = response.usageMetadata
+                        val tokenInfo = if (usage != null) {
+                            "\n\n*(Token used: ${usage.totalTokenCount})*"
+                        } else {
+                            ""
+                        }
+                        val finalAnswer = answer + tokenInfo
+
+                        val assistantMsg = ChatMessage(
+                            text = finalAnswer,
+                            isUser = false,
+                            referencedFiles = matchedFilesList
+                        )
+
+                        _chatMessages.value = _chatMessages.value + assistantMsg
+                        saveMessageToDb(assistantMsg)
                     }
-
-                    // Extract and append token usage metadata to the AI response bubble
-                    val usage = response.usageMetadata
-                    val tokenInfo = if (usage != null) {
-                        "\n\n*(Token used: ${usage.totalTokenCount})*"
-                    } else {
-                        ""
-                    }
-                    val finalAnswer = answer + tokenInfo
-
-                    val assistantMsg = ChatMessage(
-                        text = finalAnswer,
-                        isUser = false,
-                        referencedFiles = matchedFilesList
-                    )
-
-                    _chatMessages.value = _chatMessages.value + assistantMsg
-                    saveMessageToDb(assistantMsg)
 
                 } catch (e: Exception) {
                     e.printStackTrace()

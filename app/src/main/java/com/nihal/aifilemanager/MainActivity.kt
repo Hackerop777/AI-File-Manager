@@ -64,6 +64,22 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         PDFBoxResourceLoader.init(applicationContext)
+        
+        // Prompt Manage External Storage (All Files Access) on Android 11+
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            if (!android.os.Environment.isExternalStorageManager()) {
+                try {
+                    val intent = android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                        data = android.net.Uri.parse("package:$packageName")
+                    }
+                    startActivity(intent)
+                } catch (e: Exception) {
+                    val intent = android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                    startActivity(intent)
+                }
+            }
+        }
+
         setContent {
             AppTheme {
                 AppScreen()
@@ -103,159 +119,115 @@ fun AppScreen(viewModel: FileViewModel = viewModel()) {
     val isScanning by viewModel.isScanning.collectAsState()
     val isChatLoading by viewModel.isChatLoading.collectAsState()
     val apiKey by viewModel.apiKey.collectAsState()
-    val indexedCount by viewModel.indexedFilesCount.collectAsState()
+    val localModeEnabled by viewModel.isLocalModeEnabled.collectAsState()
+    val isEmbeddingLoaded by viewModel.isEmbeddingModelLoaded.collectAsState()
+    val isLlamaLoaded by viewModel.isLlamaModelLoaded.collectAsState()
+
+    var showSettings by remember { mutableStateOf(false) }
+    var apiKeyInput by remember(apiKey) { mutableStateOf(apiKey) }
+    var isApiKeyVisible by remember { mutableStateOf(false) }
+    var showClearConfirm by remember { mutableStateOf(false) }
+    var showLocalSetup by remember { mutableStateOf(false) }
+
+    // Dialog & browser states
+    var selectedCategoryForView by remember { mutableStateOf<FileCategory?>(null) }
+    var browsingDirectoryByFile by remember { mutableStateOf<File?>(null) }
+    var selectedFileForDetail by remember { mutableStateOf<FileEntity?>(null) }
+
+    // Message/input states
+    var messageText by remember { mutableStateOf("") }
+    var attachedImageUri by remember { mutableStateOf<Uri?>(null) }
 
     // Fetch database items directly to count categories locally
     val db = remember { AppDatabase.getDatabase(context) }
     val allFilesState = db.fileDao().getAllFiles().collectAsState(initial = emptyList())
     val allFiles = allFilesState.value
 
-    // GUI state triggers
-    var isDarkMode by remember { mutableStateOf(true) }
-    var showChatSheet by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
-    var showClearConfirm by remember { mutableStateOf(false) }
-    
-    // Browsing triggers
-    var selectedCategoryForView by remember { mutableStateOf<FileCategory?>(null) }
-    var browsingDirectoryByFile by remember { mutableStateOf<File?>(null) }
-    var selectedFileForDetail by remember { mutableStateOf<FileEntity?>(null) }
-    
-    // Inputs
-    var apiKeyInput by remember(apiKey) { mutableStateOf(apiKey) }
-    var messageText by remember { mutableStateOf("") }
-    var attachedImageUri by remember { mutableStateOf<Uri?>(null) }
-    var isApiKeyVisible by remember { mutableStateOf(false) }
+    // Dark Mode forced colors
+    val isDarkMode = true
+    val backgroundColor = Color(0xFF090D16)
+    val cardColor = Color(0xFF131A2A)
+    val textColor = Color(0xFFF8FAFC)
+    val textSubColor = Color(0xFF94A3B8)
+    val dividerColor = Color(0xFF1E293B)
 
-    // Dynamic storage bytes calculation using StatFs (queries external storage root for full accuracy)
-    val storageStats = remember(isScanning) {
-        try {
-            val path = Environment.getExternalStorageDirectory()
-            val stat = StatFs(path.path)
-            val blockSize = stat.blockSizeLong
-            val totalBlocks = stat.blockCountLong
-            val availableBlocks = stat.availableBlocksLong
-            val totalBytes = totalBlocks * blockSize
-            val availableBytes = availableBlocks * blockSize
-            val usedBytes = totalBytes - availableBytes
-            
-            val totalGB = totalBytes / (1024f * 1024f * 1024f)
-            val usedGB = usedBytes / (1024f * 1024f * 1024f)
-            
-            Pair(usedGB, totalGB)
-        } catch (e: Exception) {
-            Pair(58.8f, 128.0f)
-        }
-    }
-
-    // Dynamic animated storage progress
-    var progressTarget by remember { mutableStateOf(0f) }
-    LaunchedEffect(storageStats) {
-        progressTarget = storageStats.first / storageStats.second
-    }
-    val animatedProgress by animateFloatAsState(
-        targetValue = progressTarget,
-        animationSpec = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-        label = "StorageProgress"
-    )
-
-    // Storage permission checks
-    var isStoragePermissionGranted by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Environment.isExternalStorageManager()
-            } else {
-                true
-            }
-        )
-    }
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                isStoragePermissionGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Environment.isExternalStorageManager()
-                } else {
-                    true
-                }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
-    // Launcher Result activities
-    val imagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) attachedImageUri = uri
-    }
-
-    val voiceLauncher = rememberLauncherForActivityResult(
+    // Voice recognition setup
+    val speechRecognizerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
-            val speechResults = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            if (!speechResults.isNullOrEmpty()) {
-                messageText = speechResults[0]
+            val spokenText = result.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!spokenText.isNullOrEmpty()) {
+                messageText = spokenText
             }
         }
     }
 
     fun startVoiceInput() {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to AI File Manager...")
+        val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Speak to Local AI...")
         }
         try {
-            voiceLauncher.launch(intent)
+            speechRecognizerLauncher.launch(intent)
         } catch (e: Exception) {
-            Toast.makeText(context, "Voice search not available on device", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Voice input not supported on this device", Toast.LENGTH_SHORT).show()
         }
     }
 
-    // Color definitions based on Dark/Light mode
-    val backgroundColor = if (isDarkMode) Color(0xFF0F172A) else Color(0xFFF1F5F9)
-    val cardColor = if (isDarkMode) Color(0xFF1E293B) else Color(0xFFFFFFFF)
-    val textColor = if (isDarkMode) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-    val textSubColor = if (isDarkMode) Color(0xFF94A3B8) else Color(0xFF64748B)
-    val dividerColor = if (isDarkMode) Color(0xFF334155) else Color(0xFFE2E8F0)
-
-    val categories = listOf(
-        FileCategory("Photos", "🖼️", Color(0xFF3B82F6)) { it.mimeType?.startsWith("image/") == true },
-        FileCategory("Videos", "🎥", Color(0xFF8B5CF6)) { it.mimeType?.startsWith("video/") == true },
-        FileCategory("Audio", "🎵", Color(0xFFF59E0B)) { it.mimeType?.startsWith("audio/") == true },
-        FileCategory("Documents", "📄", Color(0xFF10B981)) { it.mimeType == "application/pdf" || it.mimeType == "text/plain" },
-        FileCategory("APKs", "🤖", Color(0xFFEF4444)) { it.displayName.endsWith(".apk", ignoreCase = true) },
-        FileCategory("Archives", "📦", Color(0xFFEC4899)) {
-            it.displayName.endsWith(".zip", ignoreCase = true) ||
-            it.displayName.endsWith(".rar", ignoreCase = true) ||
-            it.displayName.endsWith(".7z", ignoreCase = true)
-        }
-    )
-
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        bottomBar = {
-            NavigationBar(
-                containerColor = cardColor,
-                tonalElevation = 8.dp
-            ) {
-                NavigationBarItem(
-                    selected = true,
-                    onClick = { /* Stay on Files tab */ },
-                    icon = { Text("📁", fontSize = 20.sp) },
-                    label = { Text("Files", fontWeight = FontWeight.Bold, color = textColor) }
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = "AI File Manager Local",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = textColor
+                        )
+                        Text(
+                            text = if (isScanning) "⏳ Indexing device storage..." else "🌌 Local AI Engine Synced",
+                            fontSize = 11.sp,
+                            color = textSubColor
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = {
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && 
+                                !android.os.Environment.isExternalStorageManager()) {
+                                try {
+                                    val intent = android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                                        data = android.net.Uri.parse("package:${context.packageName}")
+                                    }
+                                    context.startActivity(intent)
+                                } catch (e: Exception) {
+                                    val intent = android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                    context.startActivity(intent)
+                                }
+                            } else {
+                                viewModel.scanWholePhoneStorage()
+                            }
+                        },
+                        enabled = !isScanning
+                    ) {
+                        Text("🔄", fontSize = 18.sp)
+                    }
+                    IconButton(onClick = { showClearConfirm = true }) {
+                        Text("🗑️", fontSize = 18.sp)
+                    }
+                    IconButton(onClick = { showLocalSetup = true }) {
+                        Text("⚙️", fontSize = 18.sp)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = cardColor,
+                    titleContentColor = textColor
                 )
-                NavigationBarItem(
-                    selected = false,
-                    onClick = { showChatSheet = true },
-                    icon = { Text("🌌", fontSize = 20.sp) },
-                    label = { Text("Smart Search", color = textSubColor) }
-                )
-            }
+            )
         }
     ) { innerPadding ->
         Box(
@@ -268,264 +240,116 @@ fun AppScreen(viewModel: FileViewModel = viewModel()) {
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 16.dp)
-                    .verticalScroll(rememberScrollState())
             ) {
-                // Header Bar (My Files)
+                // Message lists
+                val chatListState = rememberLazyListState()
+                LaunchedEffect(chatMessages.size, isChatLoading) {
+                    if (chatMessages.isNotEmpty()) {
+                        chatListState.animateScrollToItem(chatMessages.size - 1)
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f)) {
+                    if (chatMessages.isEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text("🤖 Local AI Conversational Search", fontWeight = FontWeight.Bold, color = textColor)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                "Ask questions about your local documents:\n• 'Find my python practicals'\n• 'Show my light bill details'",
+                                textAlign = TextAlign.Center,
+                                fontSize = 12.sp,
+                                color = textSubColor
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            state = chatListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(vertical = 12.dp)
+                        ) {
+                            items(chatMessages) { message ->
+                                ChatBubble(message = message, onFileClick = { selectedFileForDetail = it })
+                                Spacer(modifier = Modifier.height(10.dp))
+                            }
+                        }
+                    }
+                }
+
+                if (isChatLoading) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (localModeEnabled) "Local AI is reading and reasoning..." else "Gemini is scanning files...",
+                            fontSize = 11.sp,
+                            color = Color(0xFF3B82F6),
+                            fontStyle = FontStyle.Italic
+                        )
+                    }
+                }
+
+                // Attach image preview panel
+                attachedImageUri?.let { uri ->
+                    AttachedImagePreview(uri = uri, onRemove = { attachedImageUri = null })
+                }
+
+                // Bottom Chat input Panel
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "My Files",
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = textColor
-                    )
-                    Row {
-                        IconButton(onClick = { isDarkMode = !isDarkMode }) {
-                            Text(if (isDarkMode) "☀️" else "🌙", fontSize = 20.sp)
-                        }
-                        IconButton(onClick = { showSettings = true }) {
-                            Text("⚙️", fontSize = 20.sp)
-                        }
+                    val attachedImagePicker = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.GetContent()
+                    ) { uri: Uri? ->
+                        if (uri != null) attachedImageUri = uri
                     }
-                }
 
-                // Storage Card
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 16.dp)
-                        .shadow(4.dp, RoundedCornerShape(16.dp)),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = cardColor)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "All files",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = textColor
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            Text(
-                                text = String.format("%.1f GB", storageStats.first),
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF3B82F6)
-                            )
-                            Text(
-                                text = String.format(" | %.0f GB", storageStats.second),
-                                fontSize = 14.sp,
-                                color = textSubColor,
-                                modifier = Modifier.padding(bottom = 4.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        
-                        // Animated storage bar
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(CircleShape)
-                                .background(dividerColor)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth(animatedProgress)
-                                    .background(Color(0xFF3B82F6))
-                            )
-                        }
+                    IconButton(onClick = { attachedImagePicker.launch("image/*") }) {
+                        Text("📷", fontSize = 18.sp)
                     }
-                }
-
-                // Categories Grid
-                Text(
-                    text = "Categories",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = textColor,
-                    modifier = Modifier.padding(bottom = 10.dp)
-                )
-                
-                // FIXED: Replaced LazyVerticalGrid with static Column/Row layout
-                // This resolves the scroll-nesting performance bug completely, providing perfectly smooth scrolls!
-                Column(modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        CategoryGridCard(categories[0], allFiles, textColor, textSubColor, cardColor, modifier = Modifier.weight(1f)) {
-                            selectedCategoryForView = categories[0]
-                        }
-                        CategoryGridCard(categories[1], allFiles, textColor, textSubColor, cardColor, modifier = Modifier.weight(1f)) {
-                            selectedCategoryForView = categories[1]
-                        }
-                        CategoryGridCard(categories[2], allFiles, textColor, textSubColor, cardColor, modifier = Modifier.weight(1f)) {
-                            selectedCategoryForView = categories[2]
-                        }
+                    IconButton(onClick = { startVoiceInput() }) {
+                        Text("🎤", fontSize = 18.sp)
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        CategoryGridCard(categories[3], allFiles, textColor, textSubColor, cardColor, modifier = Modifier.weight(1f)) {
-                            selectedCategoryForView = categories[3]
-                        }
-                        CategoryGridCard(categories[4], allFiles, textColor, textSubColor, cardColor, modifier = Modifier.weight(1f)) {
-                            selectedCategoryForView = categories[4]
-                        }
-                        CategoryGridCard(categories[5], allFiles, textColor, textSubColor, cardColor, modifier = Modifier.weight(1f)) {
-                            selectedCategoryForView = categories[5]
-                        }
-                    }
-                }
-
-                // Storage permissions prompt
-                if (!isStoragePermissionGranted) {
-                    Card(
+                    OutlinedTextField(
+                        value = messageText,
+                        onValueChange = { messageText = it },
+                        placeholder = { Text("Ask Local AI to find files...", color = textSubColor) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = textColor,
+                            unfocusedTextColor = textColor,
+                            focusedBorderColor = Color(0xFF3B82F6),
+                            unfocusedBorderColor = dividerColor
+                        ),
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 16.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFEF4444).copy(alpha = 0.2f))
+                            .weight(1f)
+                            .padding(horizontal = 4.dp),
+                        maxLines = 3
+                    )
+                    Button(
+                        onClick = {
+                            if (messageText.isNotBlank() || attachedImageUri != null) {
+                                viewModel.sendMessage(messageText.trim(), attachedImageUri)
+                                messageText = ""
+                                attachedImageUri = null
+                                focusManager.clearFocus()
+                            }
+                        },
+                        enabled = (messageText.isNotBlank() || attachedImageUri != null) && !isChatLoading,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6))
                     ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text("📂 Storage Permission Required", fontWeight = FontWeight.Bold, color = textColor)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text("Grant All Files Access to index and browse local documents, invoices, and codes.", fontSize = 11.sp, color = textSubColor)
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Button(
-                                onClick = {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                        try {
-                                            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                                                addCategory("android.intent.category.DEFAULT")
-                                                data = Uri.parse("package:${context.packageName}")
-                                            }
-                                            context.startActivity(intent)
-                                        } catch (e: Exception) {
-                                            val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                                            context.startActivity(intent)
-                                        }
-                                    }
-                                }
-                            ) {
-                                Text("Grant Permission")
-                            }
-                        }
+                        Text("Send", fontSize = 12.sp)
                     }
-                }
-
-                // Sources list (Access all folders on storage dynamically!)
-                Text(
-                    text = "Sources",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = textColor,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
-
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = cardColor)
-                ) {
-                    Column {
-                        // Fixed Folder path mappings (using actual system folder names e.g. "Download")
-                        val sourceFolders = listOf(
-                            Pair("Download", "Downloads"),
-                            Pair("Documents", "Documents"),
-                            Pair("DCIM", "DCIM (Camera)"),
-                            Pair("Pictures", "Pictures"),
-                            Pair("WhatsApp", "WhatsApp")
-                        )
-                        
-                        sourceFolders.forEachIndexed { idx, pair ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        // Browses the actual files on device storage in real-time!
-                                        val path = File(Environment.getExternalStorageDirectory(), pair.first)
-                                        if (path.exists() && path.isDirectory) {
-                                            browsingDirectoryByFile = path
-                                        } else {
-                                            Toast.makeText(context, "${pair.second} folder is empty or not created yet", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                    .padding(16.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("📁", fontSize = 18.sp)
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Text(pair.second, color = textColor, fontWeight = FontWeight.SemiBold)
-                                }
-                                Text(">", color = textSubColor)
-                            }
-                            if (idx < sourceFolders.size - 1) {
-                                HorizontalDivider(color = dividerColor)
-                            }
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(100.dp)) // Padding to scroll past FAB
-            }
-
-            // Pulsing Rotating Cosmic AI Milky Way FAB (Bottom Right)
-            val infiniteTransition = rememberInfiniteTransition(label = "MilkyWayRotation")
-            val rotationAngle by infiniteTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = 360f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(8000, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "GalaxyRotate"
-            )
-
-            val breathingScale by infiniteTransition.animateFloat(
-                initialValue = 1.0f,
-                targetValue = 1.08f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(2000, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "BreathingScale"
-            )
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(bottom = 16.dp, end = 16.dp)
-                    .scale(breathingScale)
-                    .size(68.dp)
-                    .shadow(12.dp, CircleShape)
-                    .drawBehind {
-                        drawCircle(
-                            Brush.linearGradient(
-                                colors = listOf(Color(0xFF3B82F6), Color(0xFF8B5CF6), Color(0xFFEC4899)),
-                                tileMode = androidx.compose.ui.graphics.TileMode.Mirror
-                            )
-                        )
-                    }
-                    .rotate(rotationAngle)
-                    .border(3.dp, Color(0xFF0F172A).copy(alpha = 0.5f), CircleShape)
-                    .clickable {
-                        showChatSheet = true
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF0F172A)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("🌌", fontSize = 24.sp)
                 }
             }
 
@@ -547,7 +371,7 @@ fun AppScreen(viewModel: FileViewModel = viewModel()) {
                                 onValueChange = { apiKeyInput = it },
                                 label = { Text("Google Gemini API Key") },
                                 singleLine = true,
-                                visualTransformation = if (isApiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                visualTransformation = if (isApiKeyVisible) PasswordVisualTransformation() else VisualTransformation.None,
                                 trailingIcon = {
                                     IconButton(onClick = { isApiKeyVisible = !isApiKeyVisible }) {
                                         Text(if (isApiKeyVisible) "🙈" else "👁️")
@@ -682,143 +506,12 @@ fun AppScreen(viewModel: FileViewModel = viewModel()) {
                 FileContentDialog(file = file, onDismiss = { selectedFileForDetail = null })
             }
 
-            // Conversational AI Assistant Bottom Sheet panel (Opens the chat search)
-            if (showChatSheet) {
-                ModalBottomSheet(
-                    onDismissRequest = { showChatSheet = false },
-                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                    containerColor = cardColor,
-                    dragHandle = { BottomSheetDefaults.DragHandle(color = dividerColor) }
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .fillMaxHeight(0.9f)
-                            .padding(horizontal = 16.dp)
-                    ) {
-                        // Conversational Header
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text("AI Search Companion", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = textColor)
-                                Text(if (isScanning) "⏳ Running full scan..." else "🔄 Device Synced", fontSize = 10.sp, color = textSubColor)
-                            }
-                            Button(
-                                onClick = { viewModel.scanWholePhoneStorage() },
-                                enabled = !isScanning,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(if (isScanning) "Indexing..." else "Sync Storage")
-                            }
-                        }
-
-                        HorizontalDivider(color = dividerColor)
-
-                        // Message lists
-                        val chatListState = rememberLazyListState()
-                        LaunchedEffect(chatMessages.size, isChatLoading) {
-                            if (chatMessages.isNotEmpty()) {
-                                chatListState.animateScrollToItem(chatMessages.size - 1)
-                            }
-                        }
-
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (chatMessages.isEmpty()) {
-                                Column(
-                                    modifier = Modifier.fillMaxSize(),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Text("🤖 Gemini Conversational Search", fontWeight = FontWeight.Bold, color = textColor)
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        "Scan storage and ask questions like:\n• 'Find my python practicals'\n• 'Show my light bill details'",
-                                        textAlign = TextAlign.Center,
-                                        fontSize = 12.sp,
-                                        color = textSubColor
-                                    )
-                                }
-                            } else {
-                                LazyColumn(
-                                    state = chatListState,
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    items(chatMessages) { message ->
-                                        ChatBubble(message = message, onFileClick = { selectedFileForDetail = it })
-                                        Spacer(modifier = Modifier.height(10.dp))
-                                    }
-                                }
-                            }
-                        }
-
-                        if (isChatLoading) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Gemini is reading and scanning...", fontSize = 11.sp, color = Color(0xFF3B82F6), fontStyle = FontStyle.Italic)
-                            }
-                        }
-
-                        // Attach image preview panel
-                        attachedImageUri?.let { uri ->
-                            AttachedImagePreview(uri = uri, onRemove = { attachedImageUri = null })
-                        }
-
-                        // Bottom Chat input Panel
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val attachedImagePicker = rememberLauncherForActivityResult(
-                                contract = ActivityResultContracts.GetContent()
-                            ) { uri: Uri? ->
-                                if (uri != null) attachedImageUri = uri
-                            }
-
-                            IconButton(onClick = { attachedImagePicker.launch("image/*") }) {
-                                Text("📷", fontSize = 18.sp)
-                            }
-                            IconButton(onClick = { startVoiceInput() }) {
-                                Text("🎤", fontSize = 18.sp)
-                            }
-                            OutlinedTextField(
-                                value = messageText,
-                                onValueChange = { messageText = it },
-                                placeholder = { Text("Ask Gemini to find files...") },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 4.dp),
-                                maxLines = 3
-                            )
-                            Button(
-                                onClick = {
-                                    if (messageText.isNotBlank() || attachedImageUri != null) {
-                                        viewModel.sendMessage(messageText.trim(), attachedImageUri)
-                                        messageText = ""
-                                        attachedImageUri = null
-                                        focusManager.clearFocus()
-                                    }
-                                },
-                                enabled = (messageText.isNotBlank() || attachedImageUri != null) && !isChatLoading,
-                                modifier = Modifier.height(56.dp)
-                            ) {
-                                Text("Send")
-                            }
-                        }
-                    }
-                }
+            // Local AI Setup Dialog Dashboard (Version 1.4.0 Local)
+            if (showLocalSetup) {
+                LocalSetupScreen(
+                    viewModel = viewModel,
+                    onDismiss = { showLocalSetup = false }
+                )
             }
         }
     }
