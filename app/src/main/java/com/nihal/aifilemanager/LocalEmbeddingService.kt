@@ -8,15 +8,17 @@ import java.io.File
 import java.nio.LongBuffer
 import kotlin.math.sqrt
 
-class LocalEmbeddingService(private val context: Context) {
+class LocalEmbeddingService(private val context: Context) : EmbeddingModel {
     private var env: OrtEnvironment? = null
     private var session: OrtSession? = null
     private var tokenizer: BertTokenizer? = null
     
-    var isInitialized = false
+    override val dimension = 384
+    
+    override var isInitialized = false
         private set
 
-    fun initialize(modelPath: String): Boolean {
+    override fun initialize(modelPath: String): Boolean {
         return try {
             if (isInitialized) {
                 close()
@@ -36,7 +38,7 @@ class LocalEmbeddingService(private val context: Context) {
         }
     }
 
-    fun getEmbedding(text: String): FloatArray? {
+    override fun getEmbedding(text: String): FloatArray? {
         if (!isInitialized || env == null || session == null || tokenizer == null) {
             return null
         }
@@ -102,7 +104,7 @@ class LocalEmbeddingService(private val context: Context) {
         }
     }
 
-    fun close() {
+    override fun close() {
         try {
             session?.close()
             env?.close()

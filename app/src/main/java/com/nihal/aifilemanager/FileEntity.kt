@@ -13,6 +13,11 @@ data class FileEntity(
     val lastModified: Long,
     val content: String = "",
     
+    // Phase 1 Discovery Fields
+    val location: String = "",
+    val isAccessible: Boolean = true,
+    val indexingStatus: String = "INDEXED", // "INDEXED", "UNSUPPORTED", "FAILED", "INACCESSIBLE"
+    
     // AI Metadata Cache
     val summary: String = "",
     val keywords: String = "", // comma-separated keywords
@@ -20,5 +25,5 @@ data class FileEntity(
     val entities: String = "", // comma-separated entities
 
     // Serialized 768 float vector
-    val embedding: String = "" // comma-separated float string (e.g. "-0.012,0.312,...")
+    val embedding: String = "" // comma-separated float string
 )

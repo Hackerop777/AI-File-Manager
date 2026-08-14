@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.launch
 
-class LlamaInferenceService(private val context: Context) {
+class LlamaInferenceService(private val context: Context) : ReasoningModel {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val llmFlow = MutableSharedFlow<LlamaHelper.LLMEvent>(
         extraBufferCapacity = 64,
@@ -21,10 +21,10 @@ class LlamaInferenceService(private val context: Context) {
     private var llamaHelper: LlamaHelper? = null
     private var activeJob: Job? = null
     
-    var isModelLoaded = false
+    override var isModelLoaded = false
         private set
 
-    fun loadModel(modelUri: Uri, onLoaded: (Boolean) -> Unit) {
+    override fun loadModel(modelUri: Uri, onLoaded: (Boolean) -> Unit) {
         try {
             llamaHelper = LlamaHelper(context.contentResolver, scope, llmFlow)
             scope.launch {
@@ -43,7 +43,7 @@ class LlamaInferenceService(private val context: Context) {
         }
     }
 
-    fun predict(prompt: String, onTokenGenerated: (String) -> Unit, onComplete: () -> Unit) {
+    override fun predict(prompt: String, onTokenGenerated: (String) -> Unit, onComplete: () -> Unit) {
         if (llamaHelper == null || !isModelLoaded) {
             onComplete()
             return
@@ -94,7 +94,7 @@ class LlamaInferenceService(private val context: Context) {
         }
     }
 
-    fun cancelPrediction() {
+    override fun cancelPrediction() {
         activeJob?.cancel()
         activeJob = null
     }

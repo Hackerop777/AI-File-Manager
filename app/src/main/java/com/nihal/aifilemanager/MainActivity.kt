@@ -117,6 +117,7 @@ fun AppScreen(viewModel: FileViewModel = viewModel()) {
     // Collect variables from View Model
     val chatMessages by viewModel.chatMessages.collectAsState()
     val isScanning by viewModel.isScanning.collectAsState()
+    val scanProgress by viewModel.scanProgress.collectAsState()
     val isChatLoading by viewModel.isChatLoading.collectAsState()
     val apiKey by viewModel.apiKey.collectAsState()
     val localModeEnabled by viewModel.isLocalModeEnabled.collectAsState()
@@ -128,6 +129,7 @@ fun AppScreen(viewModel: FileViewModel = viewModel()) {
     var isApiKeyVisible by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showLocalSetup by remember { mutableStateOf(false) }
+    var showPipelineDebug by remember { mutableStateOf(false) }
 
     // Dialog & browser states
     var selectedCategoryForView by remember { mutableStateOf<FileCategory?>(null) }
@@ -188,7 +190,7 @@ fun AppScreen(viewModel: FileViewModel = viewModel()) {
                             color = textColor
                         )
                         Text(
-                            text = if (isScanning) "⏳ Indexing device storage..." else "🌌 Local AI Engine Synced",
+                            text = if (isScanning) scanProgress else "🌌 Local AI Engine Synced",
                             fontSize = 11.sp,
                             color = textSubColor
                         )
@@ -221,6 +223,9 @@ fun AppScreen(viewModel: FileViewModel = viewModel()) {
                     }
                     IconButton(onClick = { showLocalSetup = true }) {
                         Text("⚙️", fontSize = 18.sp)
+                    }
+                    IconButton(onClick = { showPipelineDebug = true }) {
+                        Text("📊", fontSize = 18.sp)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -295,6 +300,16 @@ fun AppScreen(viewModel: FileViewModel = viewModel()) {
                             fontStyle = FontStyle.Italic
                         )
                     }
+                }
+
+                // Pending action confirmation card
+                val pendingAction by viewModel.pendingFileAction.collectAsState()
+                pendingAction?.let { action ->
+                    ActionConfirmationCard(
+                        action = action,
+                        onConfirm = { viewModel.confirmPendingAction() },
+                        onCancel = { viewModel.cancelPendingAction() }
+                    )
                 }
 
                 // Attach image preview panel
@@ -511,6 +526,13 @@ fun AppScreen(viewModel: FileViewModel = viewModel()) {
                 LocalSetupScreen(
                     viewModel = viewModel,
                     onDismiss = { showLocalSetup = false }
+                )
+            }
+
+            if (showPipelineDebug) {
+                PipelineDebugDialog(
+                    viewModel = viewModel,
+                    onDismiss = { showPipelineDebug = false }
                 )
             }
         }

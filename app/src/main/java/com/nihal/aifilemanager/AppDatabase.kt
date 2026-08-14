@@ -5,9 +5,11 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 
-@Database(entities = [FileEntity::class, DbChatMessage::class], version = 5, exportSchema = false) // version = 5
+@Database(entities = [FileEntity::class, ChunkEntity::class, DbChatMessage::class, MemoryEntity::class, GraphNodeEntity::class, GraphEdgeEntity::class], version = 9, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun fileDao(): FileDao
+    abstract fun memoryDao(): MemoryDao
+    abstract fun graphDao(): GraphDao
 
     companion object {
         @Volatile
